@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPS 测试</title>
+<style>
+body{font:17px/1.6 system-ui,sans-serif;margin:0 auto;max-width:480px;padding:16px}
+button{font:inherit;width:100%;padding:12px}
+li{font-size:14px}
+</style>
+</head>
+<body>
+<h1>GPS 测试</h1>
+<p>坐标只显示在本机，不上传、不保存。刷新页面就清空。</p>
+<button id="go">开始定位</button>
+<p id="status">还没开始</p>
+<p id="sum"></p>
+<p><a id="map" target="_blank" rel="noopener" hidden>在地图里看当前位置（会把坐标发给 Google 地图）</a></p>
+<ol id="log" reversed></ol>
+<script>
+const $=i=>document.getElementById(i);
+let watch=null,n=0,prev=0,longest=0,lock=null;
+const keepAwake=async()=>{try{lock=await navigator.wakeLock.request("screen")}catch(e){}};
+$("go").onclick=()=>{
+  if(!navigator.geolocation){$("status").textContent="这个浏览器不支持定位";return}
+  if(watch!==null)return;
+  keepAwake();
+  $("status").textContent="等待定位…请点“允许”";
+  watch=navigator.geolocation.watchPosition(p=>{
+    const now=Date.now(),gap=prev?Math.round((now-prev)/1000):0;
+    prev=now;n++;longest=Math.max(longest,gap);
+    const c=p.coords,at=c.latitude.toFixed(5)+", "+c.longitude.toFixed(5);
+    $("status").textContent="定位中："+at+"（误差约 "+Math.round(c.accuracy)+" 米）";
+    $("sum").textContent="共 "+n+" 次更新，最长间隔 "+longest+" 秒";
+    $("map").href="https://www.google.com/maps?q="+c.latitude+","+c.longitude;$("map").hidden=false;
+    const li=document.createElement("li");li.textContent=new Date(now).toLocaleTimeString()+"　"+at+"　距上次 "+gap+" 秒";
+    $("log").prepend(li);
+  },e=>{$("status").textContent=e.code===1?"定位权限被拒绝，去浏览器设置里打开":"暂时拿不到定位："+e.message},
+  {enableHighAccuracy:true,maximumAge:0});
+};
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&watch!==null)keepAwake()});
+</script>
+</body>
+</html>
