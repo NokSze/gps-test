@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pet trip tracking prototype</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:520px;padding:14px;font:16px/1.45 system-ui,sans-serif;color:#1b1b1a;background:#f3f3f1}
+button,select,input{font:inherit;width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;background:#fff;color:inherit}
+button.main{background:#1f4f8b;border-color:#1f4f8b;color:#fff}
+.tabs,.row{display:flex;gap:8px}
+.card{background:#fff;border:1px solid #ddd;border-radius:12px;padding:12px;margin-top:12px}
+label{display:block;margin:8px 0 3px;font-size:14px;color:#666}
+.checks label{display:inline-flex;gap:5px;margin-right:12px;color:#1b1b1a}
+.checks input{width:auto}
+.note{background:#fff4dc;color:#8a5200;border-radius:8px;padding:8px 10px;margin-top:8px}
+.small{font-size:13px;color:#666}
+#map{height:260px;border-radius:8px;background:#e8e8e4;margin-top:8px}
+.item{border-left:2px solid #ddd;padding:0 0 12px 10px}
+.item img{max-width:100%;border-radius:8px;margin-top:6px}
+.code{font-size:28px;font-weight:700;letter-spacing:6px}
+[hidden]{display:none!important}
+h1{font-size:19px;margin:4px 0 10px}
+</style>
+</head>
+<body>
+<h1>Pet trip tracking prototype</h1>
+<div class="tabs"><button id="tabD">Driver</button><button id="tabC">Customer</button></div>
+<p class="small">Prototype. Data stays in this browser. The map loads tiles from OpenStreetMap.</p>
+
+<div id="driver">
+  <div class="card"><div id="dstatus"></div><p id="startwrap"><button class="main" id="start">Start trip and share location</button></p></div>
+  <div class="card" id="form">
+    <strong>Check-in</strong>
+    <label for="pet">Pet</label><select id="pet"><option>Biscuit (dog)</option><option>Mochi (cat)</option></select>
+    <label for="photo">Photo</label><input id="photo" type="file" accept="image/*" capture="environment">
+    <div class="checks" style="margin-top:8px">
+      <label><input type="checkbox" id="water">Water</label><label><input type="checkbox" id="food">Food</label><label><input type="checkbox" id="rest">Rest and bathroom</label>
+    </div>
+    <label for="cond">Condition</label><select id="cond"><option>Calm and comfortable</option><option>Restless</option><option>Needs attention</option></select>
+    <label for="memo">Note (optional)</label><input id="memo" maxlength="140">
+    <p><button class="main" id="send">Submit check-in</button></p>
+  </div>
+  <div class="card" id="hand">
+    <strong>Handoff</strong>
+    <label for="code">4-digit code from the recipient</label><input id="code" inputmode="numeric" maxlength="4">
+    <p><button id="deliver">Confirm delivery</button></p><div id="codemsg" role="status"></div>
+  </div>
+  <div class="card"><div class="small">Demo controls</div><div class="row"><button id="ff">Skip ahead 1 hour</button><button id="reset">Reset trip</button></div></div>
+</div>
+
+<div id="customer" hidden>
+  <div class="card"><strong id="chead"></strong><div id="map"></div><div id="cloc" class="small"></div></div>
+  <div class="card" id="codecard"><div class="small">Handoff code. Give it to the driver at delivery.</div><div class="code" id="ccode"></div></div>
+  <div class="card"><strong>Updates</strong><div id="feed" style="margin-top:10px"></div></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=i=>document.getElementById(i), KEY="petTrip.v1";
+const fresh=()=>({started:false,done:false,offset:0,last:0,locAt:0,track:[],log:[],code:String(1000+Math.floor(Math.random()*9000))});
+let S=fresh(), watch=null, lock=null, gpsMsg="", codeMsg="", saveMsg="", map, line, dot, fitted=false;
+try{const v=JSON.parse(localStorage.getItem(KEY));if(v&&v.track)S=v}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S));saveMsg=""}catch(e){saveMsg="Storage is full. New data will be lost on reload."}};
+const now=()=>Date.now()+S.offset;
+const time=t=>new Date(t).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+const mins=t=>Math.floor((now()-t)/60000);
+const el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+const here=()=>S.track.length?S.track[S.track.length-1]:null;
+const add=(title,body,img)=>S.log.push({t:now(),title,body,img,pos:here(),sent:navigator.onLine});
+
+function gps(){
+  if(watch!==null||!S.started||S.done)return;
+  if(!navigator.geolocation){gpsMsg="This browser has no location support.";return}
+  navigator.wakeLock?.request("screen").then(l=>lock=l).catch(()=>{});
+  watch=navigator.geolocation.watchPosition(p=>{
+    const c=p.coords,pt=[+c.latitude.toFixed(5),+c.longitude.toFixed(5)],prev=here();
+    gpsMsg="GPS accurate to about "+Math.round(c.accuracy)+" m";
+    S.locAt=now();
+    /* keep a point when the car has moved about 30 m or more, to save space */
+    if(!prev||Math.hypot(pt[0]-prev[0],pt[1]-prev[1])>0.0003)S.track.push(pt);
+    save();render();
+  },e=>{gpsMsg=e.code===1?"Location is blocked. Allow it in your browser settings, then reload.":"Waiting for a GPS signal.";render()},
+  {enableHighAccuracy:true,maximumAge:0});
+}
+function stopGps(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;lock?.release();lock=null}
+
+function drawMap(){
+  if(!window.L){$("map").textContent="Map could not load.";return}
+  if(!map){
+    map=L.map("map").setView([39,-97],3);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap contributors"}).addTo(map);
+    line=L.polyline([],{color:"#1f4f8b",weight:4}).addTo(map);
+  }
+  map.invalidateSize();
+  line.setLatLngs(S.track);
+  const p=here();
+  if(!p){if(dot){dot.remove();dot=null}fitted=false;return}
+  if(!dot)dot=L.circleMarker(p,{radius:8,color:"#fff",weight:3,fillColor:"#1f4f8b",fillOpacity:1}).addTo(map);
+  dot.setLatLng(p);
+  if(!fitted){map.setView(p,15);fitted=true}else map.panTo(p);
+}
+
+function render(){
+  const customer=location.hash==="#customer";
+  $("customer").hidden=!customer;$("driver").hidden=customer;
+  $("tabD").className=customer?"":"main";$("tabC").className=customer?"main":"";
+  const d=$("dstatus");d.textContent="";
+  d.append(el("strong",S.done?"Trip delivered":S.started?"Trip in progress":"Trip not started"));
+  if(S.started&&!S.done){
+    d.append(el("div",gpsMsg||"Getting your location…","small"),el("div","Keep this page open with the screen on. Location stops if the phone locks or you switch apps.","small"));
+    if(!navigator.onLine)d.append(el("div","No signal. Check-ins are saved and sent when signal returns.","note"));
+    const g=mins(S.last);
+    if(g>=270)d.append(el("div","Second reminder: check-in is "+(g-240)+" min overdue.","note"));
+    else if(g>=240)d.append(el("div","Reminder: the 4-hour check-in is due now.","note"));
+    else d.append(el("div","Next check-in due by "+time(S.last+240*60000),"small"));
+  }
+  if(saveMsg)d.append(el("div",saveMsg,"note"));
+  $("startwrap").hidden=S.started;$("form").hidden=$("hand").hidden=!S.started||S.done;
+  $("codemsg").textContent=codeMsg;
+
+  $("chead").textContent=S.done?"Your pets have arrived":S.started?"Your pets are on the way":"Your trip has not started yet";
+  const c=$("cloc");c.className="small";c.textContent="";
+  if(S.started&&!S.done){
+    if(!S.locAt)c.textContent="Waiting for the first location.";
+    else if(mins(S.locAt)>=15){c.className="note";c.textContent="No location update for "+mins(S.locAt)+" min. The driver may be out of signal."}
+    else c.textContent="Location updated "+(mins(S.locAt)<1?"just now":mins(S.locAt)+" min ago");
+  }
+  $("codecard").hidden=!S.started||S.done;$("ccode").textContent=S.code;
+  const f=$("feed");f.textContent="";
+  const shown=S.log.filter(x=>x.sent);
+  if(!shown.length)f.append(el("div","No updates yet.","small"));
+  shown.slice().reverse().forEach(x=>{
+    const i=el("div",null,"item");i.append(el("div",time(x.t),"small"),el("strong",x.title));
+    if(x.body)i.append(el("div",x.body));
+    if(x.pos){const a=el("a","See where this was","small");a.href="https://www.openstreetmap.org/?mlat="+x.pos[0]+"&mlon="+x.pos[1]+"#map=16/"+x.pos[0]+"/"+x.pos[1];a.target="_blank";a.rel="noopener";i.append(el("div"),a)}
+    if(x.img){const im=el("img");im.src=x.img;im.alt="Check-in photo";i.append(im)}
+    f.append(i);
+  });
+  if(customer)drawMap();
+}
+function shrink(file){return new Promise(res=>{if(!file)return res("");const u=URL.createObjectURL(file),im=new Image();im.onload=()=>{const k=Math.min(1,480/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=im.width*k;c.height=im.height*k;c.getContext("2d").drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);res(c.toDataURL("image/jpeg",.7))};im.onerror=()=>res("");im.src=u})}
+
+$("tabD").onclick=()=>location.hash="driver";
+$("tabC").onclick=()=>location.hash="customer";
+$("start").onclick=()=>{S.started=true;S.last=now();add("Trip started","");save();gps();render()};
+$("send").onclick=async()=>{
+  $("send").disabled=true;
+  const img=await shrink($("photo").files[0]);
+  const acts=[["water","water given"],["food","food given"],["rest","rest and bathroom break"]].filter(a=>$(a[0]).checked).map(a=>a[1]);
+  add($("pet").value+": "+$("cond").value,[acts.join(", "),$("memo").value.trim(),img?"":"No photo"].filter(Boolean).join(" · "),img);
+  S.last=now();save();
+  ["water","food","rest"].forEach(i=>$(i).checked=false);$("memo").value=$("photo").value="";$("send").disabled=false;
+  render();
+};
+$("deliver").onclick=()=>{
+  if($("code").value!==S.code)codeMsg="That code does not match.";
+  else{codeMsg="";add("Delivered","Handoff code confirmed");S.done=true;stopGps();save()}
+  render();
+};
+$("ff").onclick=()=>{S.offset+=3600000;save();render()};
+$("reset").onclick=()=>{stopGps();S=fresh();gpsMsg=codeMsg="";fitted=false;save();render()};
+addEventListener("hashchange",render);
+addEventListener("online",()=>{S.log.forEach(x=>x.sent=true);save();render()});
+addEventListener("offline",render);
+addEventListener("storage",e=>{if(e.key===KEY){try{S=JSON.parse(e.newValue)||S}catch(_){}render()}});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&watch!==null)navigator.wakeLock?.request("screen").then(l=>lock=l).catch(()=>{})});
+setInterval(render,30000);
+gps();render();
+</script>
+</body>
+</html>
